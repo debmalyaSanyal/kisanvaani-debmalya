@@ -13,6 +13,7 @@ from backend.app.agents.safety import chemical_check
 from backend.app.agents.spray import evaluate_spray_request
 from backend.app.agents.weather import forecast_for_district
 from backend.app.agents.retrieval import search_knowledge
+from backend.app.agents.language import detect_language
 
 app = FastAPI(title="KisanVaani API", version="0.4.0", description="Synthetic hackathon MVP")
 
@@ -133,9 +134,10 @@ def knowledge_ask(
     x_user_role: str = Header(default="farmer"),
 ):
     context = _authorised_farmer_context(payload.farmer_id, x_user_id, x_user_role)
+    language_info = detect_language(payload.question, payload.language)
     result = search_knowledge(
         payload.question,
-        language=payload.language,
+        language=language_info["language"],
         state=context["state"],
         crop=payload.crop,
     )
@@ -146,6 +148,7 @@ def knowledge_ask(
             "sources": [],
             "warnings": result.get("warnings", []),
             "retrieval": result.get("retrieval"),
+            "language": language_info,
             "synthetic_data_notice": "Knowledge-pack documents are synthetic training material, not official agricultural, legal or financial advice.",
         }
     top = result["results"][0]
@@ -163,6 +166,9 @@ def knowledge_ask(
             "chunk": citation["chunk"],
         }],
         "retrieval": result["retrieval"],
+        "language": language_info,
+        "source_language": citation["language"],
+        "translation_required": citation["language"] != language_info["language"],
         "warnings": result.get("warnings", []),
         "synthetic_data_notice": "Knowledge-pack documents are synthetic training material, not official agricultural, legal or financial advice.",
     }

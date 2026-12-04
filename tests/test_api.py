@@ -4,6 +4,7 @@ from backend.app.main import app
 from backend.app.agents.market import latest_price, mandi_status
 from backend.app.agents.weather import forecast_for_district
 from backend.app.agents.retrieval import active_documents, search_knowledge
+from backend.app.agents.language import detect_language, expand_query
 
 client = TestClient(app)
 
@@ -198,3 +199,43 @@ def test_knowledge_endpoint_denies_cross_farmer_identity():
         json={"farmer_id": "F0002", "question": "How is KCC interest calculated?", "language": "en"},
     )
     assert response.status_code == 403
+
+
+def test_detects_hindi_and_marathi_using_script_and_hint():
+    hindi = detect_language("मंडी भाव क्या है?", "hi")
+    marathi = detect_language("कांदा चाळ कुठे आहे?", "mr")
+    assert hindi["language"] == "hi"
+    assert marathi["language"] == "mr"
+    assert hindi["confidence"] == "medium"
+
+
+def test_detects_telugu_and_tamil_scripts():
+    telugu = detect_language("పత్తి ధర ఎంత?")
+    tamil = detect_language("நெல் விலை என்ன?")
+    assert telugu["language"] == "te"
+    assert tamil["language"] == "ta"
+
+
+def test_detects_code_mixed_hindi_english():
+    result = detect_language("What is mandi bhav आज?")
+    assert result["language"] == "hi"
+    assert result["code_mixed"] is True
+
+
+def test_glossary_expansion_bridges_english_and_regional_crop_terms():
+    expanded = expand_query("Where can I sell paddy?")
+    assert "நெல்" in expanded
+    assert "వడ్లు" in expanded
+
+
+def test_knowledge_endpoint_reports_language_and_source_language():
+    response = client.post(
+        "/knowledge/ask",
+        headers={"X-User-Id": "F0001", "X-User-Role": "farmer"},
+        json={"farmer_id": "F0001", "question": "How is KCC interest calculated?", "language": "en"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["language"]["language"] == "en"
+    assert body["source_language"] == "en"
+    assert body["translation_required"] is False

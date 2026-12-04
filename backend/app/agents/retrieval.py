@@ -8,6 +8,7 @@ import math
 import re
 
 from backend.app.services.data import DATA
+from backend.app.agents.language import detect_language, expand_query
 
 # The assignment requires all time-sensitive document decisions to use this clock.
 EVALUATION_DATE = date(2026, 12, 1)
@@ -127,21 +128,6 @@ def _extract_document(row: dict) -> tuple[str, bool]:
     return "", False
 
 
-def _glossary_expansions(query: str) -> list[str]:
-    """Expand known local-language terms using the supplied glossary only."""
-    path = DATA / "structured" / "glossary.csv"
-    if not path.exists():
-        return []
-    q = query.casefold()
-    expansions: list[str] = []
-    with path.open(encoding="utf-8-sig", newline="") as f:
-        for row in csv.DictReader(f):
-            variants = [row.get("term", ""), row.get("romanised", "")]
-            if any(v and v.casefold() in q for v in variants):
-                expansions.extend([row.get("english", ""), row.get("term", ""), row.get("romanised", "")])
-    return expansions
-
-
 def _chunk_text(text: str, size: int = 900, overlap: int = 140) -> list[str]:
     clean = re.sub(r"\s+", " ", text).strip()
     if not clean:
@@ -231,7 +217,9 @@ def search_knowledge(
     if not docs:
         return {"results": [], "warnings": warnings, "retrieval": "bm25+glossary"}
 
-    expanded_query = " ".join([question, *_glossary_expansions(question)])
+    language_info = detect_language(question, language)
+    language = language_info["language"]
+    expanded_query = expand_query(question)
     q_tokens = _tokens(expanded_query)
     docs_tokens = [
         _tokens(d["text"] + " " + d["metadata"]["title"] + " " + d["metadata"]["domain"])
@@ -287,5 +275,6 @@ def search_knowledge(
         "warnings": warnings,
         "retrieval": "bm25+glossary",
         "query_language": language,
+        "language_detection": language_info,
         "synthetic_data": True,
     }
