@@ -239,3 +239,51 @@ def test_knowledge_endpoint_reports_language_and_source_language():
     assert body["language"]["language"] == "en"
     assert body["source_language"] == "en"
     assert body["translation_required"] is False
+
+
+# Milestone 6: seven-domain routing and data-backed finance/schemes/supply-chain agents.
+def test_finance_route_returns_only_requesting_farmers_records():
+    response = ask("Show my KCC loan balance and recent ledger", "F0001", "F0001")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "answered"
+    assert all(row["farmer_id"] == "F0001" for row in body["loans"])
+    assert all(row["farmer_id"] == "F0001" for row in body["recent_transactions"])
+    assert "structured/loans.csv" in body["sources"]
+
+
+def test_finance_route_denies_cross_farmer_records():
+    assert ask("Show my loan balance", "F0002", "F0001").status_code == 403
+
+
+def test_scheme_route_returns_drip_scheme_and_own_application():
+    response = ask("What is the drip subsidy and my application status?", "F0014", "F0014")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "answered"
+    assert body["schemes"][0]["scheme_id"] == "SCH-DRIP"
+    assert all(row["farmer_id"] == "F0014" for row in body["applications"])
+
+
+def test_supply_chain_route_returns_district_inventory():
+    response = ask("Is urea in stock at my depot?", "F0001", "F0001")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "answered"
+    assert body["inventory"]
+    assert all(row["depot_id"] == "D01" for row in body["inventory"])
+
+
+def test_storage_booking_route_is_private():
+    response = ask("Show my cold storage booking", "F0014", "F0014")
+    assert response.status_code == 200
+    assert response.json()["bookings"]
+    assert all(row["farmer_id"] == "F0014" for row in response.json()["bookings"])
+    assert ask("Show my cold storage booking", "F0029", "F0014").status_code == 403
+
+
+def test_orchestrator_routes_unknown_crop_disease_to_safe_escalation():
+    response = ask("What disease is affecting my turmeric leaves?", "F0031", "F0031")
+    assert response.status_code == 200
+    assert response.json()["status"] == "escalated"
+    assert response.json()["sources"] == []

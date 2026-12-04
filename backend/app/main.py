@@ -14,6 +14,10 @@ from backend.app.agents.spray import evaluate_spray_request
 from backend.app.agents.weather import forecast_for_district
 from backend.app.agents.retrieval import search_knowledge
 from backend.app.agents.language import detect_language
+from backend.app.agents.finance import farmer_finance_summary
+from backend.app.agents.schemes import scheme_information
+from backend.app.agents.supply_chain import depot_inventory, farmer_storage_bookings
+from backend.app.agents.orchestrator import classify_intent
 
 app = FastAPI(title="KisanVaani API", version="0.4.0", description="Synthetic hackathon MVP")
 
@@ -256,6 +260,40 @@ def ask(
             "orders": rows,
             "sources": ["structured/orders.csv"],
         }
+
+    intent = classify_intent(q)
+    if intent in {"finance", "schemes", "supply_chain", "crop_health"}:
+        if not farmer_id:
+            raise HTTPException(status_code=400, detail="farmer_id is required for this request")
+        context = _authorised_farmer_context(farmer_id, x_user_id, x_user_role)
+        if intent == "finance":
+            result = farmer_finance_summary(farmer_id)
+            if result["status"] == "not_found":
+                return {"status": "escalated", "answer": "I could not find finance records for this account. I will refer this to the cooperative finance desk.", "sources": []}
+            return {**result, "status": "answered", "answer": "I found the loan and recent account activity recorded for your member account. Please treat these as synthetic demo records."}
+        if intent == "schemes":
+            result = scheme_information(farmer_id, q)
+            if result["status"] == "needs_clarification":
+                return {"status": "needs_clarification", "answer": "Which scheme do you mean: drip irrigation subsidy, crop insurance, or KCC?", "sources": result["sources"]}
+            return {**result, "status": "answered", "answer": "Here is the matching scheme information and any application recorded for your account. This does not confirm eligibility."}
+        if intent == "supply_chain":
+            if any(word in lower_q for word in ("storage booking", "my storage", "cold storage booking", "साठवण बुकिंग", "சேமிப்பு முன்பதிவு")):
+                result = farmer_storage_bookings(farmer_id)
+                return {**result, "status": "answered", "answer": "Here are the storage bookings recorded for your account."}
+            item = next((name for name in ("urea", "dap", "mop", "npk", "soybean seed", "cotton seed", "paddy seed", "onion seed", "knapsack sprayer") if name in lower_q), None)
+            result = depot_inventory(context["district"], item)
+            if result["status"] == "not_found":
+                return {"status": "escalated", "answer": "I could not find a depot for your district in the supplied data.", "sources": []}
+            if result["status"] == "item_not_found":
+                return {"status": "needs_clarification", "answer": "I could not match that item in the depot catalogue. Please provide the product name.", **result}
+            return {**result, "status": "answered", "answer": "Here is the depot inventory snapshot for your district. Confirm stock with the depot before travelling."}
+        if intent == "crop_health":
+            result = search_knowledge(q, language=payload.language, state=context["state"])
+            if not result["results"]:
+                return {"status": "escalated", "answer": "I could not find a sufficiently relevant crop-health guide. I will refer this to an agronomy expert; no treatment is being recommended.", "sources": [], "warnings": result.get("warnings", [])}
+            top = result["results"][0]
+            citation = top["citation"]
+            return {"status": "answered_with_sources", "answer": top["excerpt"], "sources": [{"doc_id": citation["doc_id"], "title": citation["title"], "path": citation["path"], "version": citation["version"]}], "synthetic_data_notice": "Knowledge-pack content is synthetic training material, not agricultural advice."}
 
     return {
         "status": "escalated",
