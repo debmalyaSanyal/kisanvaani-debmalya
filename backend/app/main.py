@@ -12,8 +12,9 @@ from backend.app.agents.orders import farmer_orders
 from backend.app.agents.safety import chemical_check
 from backend.app.agents.spray import evaluate_spray_request
 from backend.app.agents.weather import forecast_for_district
+from backend.app.agents.retrieval import search_knowledge
 
-app = FastAPI(title="KisanVaani API", version="0.3.0", description="Synthetic hackathon MVP")
+app = FastAPI(title="KisanVaani API", version="0.4.0", description="Synthetic hackathon MVP")
 
 
 class AskRequest(BaseModel):
@@ -34,6 +35,13 @@ class FarmerContextRequest(BaseModel):
     target_date: str | None = None
 
 
+class KnowledgeRequest(BaseModel):
+    farmer_id: str = Field(min_length=1)
+    question: str = Field(min_length=2, max_length=1000)
+    language: str = Field(default="en", min_length=2, max_length=8)
+    crop: str | None = None
+
+
 def _authorised_farmer_district(farmer_id: str, user_id: str, user_role: str) -> str:
     authorise_farmer_record(user_id, user_role, farmer_id)
     farmers = table("farmers")
@@ -41,6 +49,16 @@ def _authorised_farmer_district(farmer_id: str, user_id: str, user_role: str) ->
     if farmer.empty:
         raise HTTPException(status_code=404, detail="Farmer not found")
     return str(farmer.iloc[0]["district"])
+
+
+def _authorised_farmer_context(farmer_id: str, user_id: str, user_role: str) -> dict:
+    authorise_farmer_record(user_id, user_role, farmer_id)
+    farmers = table("farmers")
+    farmer = farmers[farmers["farmer_id"].astype(str) == str(farmer_id)]
+    if farmer.empty:
+        raise HTTPException(status_code=404, detail="Farmer not found")
+    row = farmer.iloc[0]
+    return {"district": str(row["district"]), "state": str(row["state"]), "crops": str(row.get("crops", ""))}
 
 
 @app.get("/health")
@@ -106,6 +124,48 @@ def market_open_status(
         raise HTTPException(status_code=400, detail="target_date must use YYYY-MM-DD") from exc
     result["farmer_id"] = payload.farmer_id
     return result
+
+
+@app.post("/knowledge/ask")
+def knowledge_ask(
+    payload: KnowledgeRequest,
+    x_user_id: str = Header(default=""),
+    x_user_role: str = Header(default="farmer"),
+):
+    context = _authorised_farmer_context(payload.farmer_id, x_user_id, x_user_role)
+    result = search_knowledge(
+        payload.question,
+        language=payload.language,
+        state=context["state"],
+        crop=payload.crop,
+    )
+    if not result["results"]:
+        return {
+            "status": "escalated",
+            "answer": "I could not find a sufficiently relevant, current cooperative document. I will refer this question to the appropriate expert.",
+            "sources": [],
+            "warnings": result.get("warnings", []),
+            "retrieval": result.get("retrieval"),
+            "synthetic_data_notice": "Knowledge-pack documents are synthetic training material, not official agricultural, legal or financial advice.",
+        }
+    top = result["results"][0]
+    citation = top["citation"]
+    return {
+        "status": "answered_with_sources",
+        "answer": top["excerpt"],
+        "sources": [{
+            "doc_id": citation["doc_id"],
+            "title": citation["title"],
+            "path": citation["path"],
+            "version": citation["version"],
+            "effective_from": citation["effective_from"],
+            "publisher": citation["publisher"],
+            "chunk": citation["chunk"],
+        }],
+        "retrieval": result["retrieval"],
+        "warnings": result.get("warnings", []),
+        "synthetic_data_notice": "Knowledge-pack documents are synthetic training material, not official agricultural, legal or financial advice.",
+    }
 
 
 @app.post("/ask")

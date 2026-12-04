@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 from backend.app.main import app
 from backend.app.agents.market import latest_price, mandi_status
 from backend.app.agents.weather import forecast_for_district
+from backend.app.agents.retrieval import active_documents, search_knowledge
 
 client = TestClient(app)
 
@@ -163,3 +164,37 @@ def test_weather_question_returns_source():
     assert response.status_code == 200
     assert response.json()["status"] == "answered"
     assert response.json()["sources"] == ["feeds/weather/indore.json"]
+
+
+def test_active_manifest_excludes_superseded_2025_scheme():
+    docs = active_documents()
+    ids = {d["doc_id"] for d in docs}
+    assert "KB-SCH-DRIP-2025" not in ids
+    assert "KB-SCH-DRIP-2026" in ids
+
+
+def test_kcc_guide_retrieval_returns_citation():
+    result = search_knowledge("How is KCC interest calculated?", language="en", state="Madhya Pradesh")
+    assert result["results"]
+    assert result["results"][0]["citation"]["doc_id"] == "KB-FIN-KCC-EN"
+
+
+def test_knowledge_endpoint_returns_source_and_respects_farmer_identity():
+    response = client.post(
+        "/knowledge/ask",
+        headers={"X-User-Id": "F0001", "X-User-Role": "farmer"},
+        json={"farmer_id": "F0001", "question": "How is KCC interest calculated?", "language": "en"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "answered_with_sources"
+    assert body["sources"][0]["doc_id"] == "KB-FIN-KCC-EN"
+
+
+def test_knowledge_endpoint_denies_cross_farmer_identity():
+    response = client.post(
+        "/knowledge/ask",
+        headers={"X-User-Id": "F0001", "X-User-Role": "farmer"},
+        json={"farmer_id": "F0002", "question": "How is KCC interest calculated?", "language": "en"},
+    )
+    assert response.status_code == 403
