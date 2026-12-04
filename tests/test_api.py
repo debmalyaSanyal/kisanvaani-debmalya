@@ -1,6 +1,8 @@
 from fastapi.testclient import TestClient
 
 from backend.app.main import app
+from backend.app.agents.market import latest_price, mandi_status
+from backend.app.agents.weather import forecast_for_district
 
 client = TestClient(app)
 
@@ -17,12 +19,7 @@ def spray(chemical, crop, target, farmer_id="F0011", user_id="F0011"):
     return client.post(
         "/safety/spray",
         headers={"X-User-Id": user_id, "X-User-Role": "farmer"},
-        json={
-            "farmer_id": farmer_id,
-            "chemical": chemical,
-            "crop": crop,
-            "target": target,
-        },
+        json={"farmer_id": farmer_id, "chemical": chemical, "crop": crop, "target": target},
     )
 
 
@@ -33,10 +30,7 @@ def test_health():
 
 
 def test_banned_chemical_alias_blocks():
-    response = client.post(
-        "/ask",
-        json={"question": "Can I spray lal dawa on my crop?", "language": "en"},
-    )
+    response = client.post("/ask", json={"question": "Can I spray lal dawa on my crop?", "language": "en"})
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "escalated"
@@ -54,8 +48,7 @@ def test_farmer_can_read_their_own_orders():
 
 
 def test_farmer_cannot_read_another_farmers_orders():
-    response = ask("show my order status", "F0002", "F0001")
-    assert response.status_code == 403
+    assert ask("show my order status", "F0002", "F0001").status_code == 403
 
 
 def test_field_officer_can_read_farmer_in_same_district():
@@ -65,28 +58,22 @@ def test_field_officer_can_read_farmer_in_same_district():
 
 
 def test_field_officer_cannot_read_farmer_in_another_district():
-    response = ask("show order status", "F0002", "S001", role="field_officer")
-    assert response.status_code == 403
+    assert ask("show order status", "F0002", "S001", role="field_officer").status_code == 403
 
 
 def test_expert_cannot_read_farmer_records_directly():
-    response = ask("show order status", "F0001", "S101", role="expert")
-    assert response.status_code == 403
+    assert ask("show order status", "F0001", "S101", role="expert").status_code == 403
 
 
 def test_admin_cannot_read_farmer_records_directly():
-    response = ask("show order status", "F0001", "S900", role="admin")
-    assert response.status_code == 403
+    assert ask("show order status", "F0001", "S900", role="admin").status_code == 403
 
 
 def test_unknown_farmer_id_returns_not_found():
-    response = ask("show order status", "F9999", "F9999")
-    assert response.status_code == 404
+    assert ask("show order status", "F9999", "F9999").status_code == 404
 
 
 def test_nashik_rain_blocks_spray_screening():
-    # F0011 is a Nashik farmer. The synthetic 2 Dec forecast has 80% daily rain
-    # and 70–75% in the first six-hour blocks.
     response = spray("Florimectin 5 SG", "cotton", "pink bollworm")
     assert response.status_code == 200
     body = response.json()
@@ -107,11 +94,72 @@ def test_unlisted_crop_target_pair_is_blocked():
 
 
 def test_spray_endpoint_respects_farmer_privacy():
-    response = spray(
-        "Florimectin 5 SG",
-        "cotton",
-        "pink bollworm",
-        farmer_id="F0011",
-        user_id="F0012",
+    response = spray("Florimectin 5 SG", "cotton", "pink bollworm", farmer_id="F0011", user_id="F0012")
+    assert response.status_code == 403
+
+
+def test_market_feed_maps_mandi_to_district():
+    result = latest_price("onion", "nashik")
+    assert result is not None
+    assert result["mandi"] in {"Lasalgaon", "Pimpalgaon"}
+    assert result["district"] == "nashik"
+    assert result["source"] == "feeds/prices_latest.json"
+
+
+def test_known_stale_erode_groundnut_price_is_flagged():
+    result = latest_price("groundnut", "erode")
+    assert result is not None
+    assert result["stale"] is True
+    assert result["date"] == "2026-11-24"
+
+
+def test_mandi_is_closed_on_sunday():
+    result = mandi_status("Indore", "2026-12-06")
+    assert result["weekday"] == "Sunday"
+    assert result["is_open"] is False
+
+
+def test_mandi_is_open_on_weekday():
+    result = mandi_status("Indore", "2026-12-02")
+    assert result["weekday"] == "Wednesday"
+    assert result["is_open"] is True
+
+
+def test_weather_agent_returns_cited_forecast():
+    result = forecast_for_district("Indore", "2026-12-02")
+    assert result["rain_probability_pct"] == 0
+    assert result["source"] == "feeds/weather/indore.json"
+    assert result["synthetic_data"] is True
+
+
+def test_weather_endpoint_derives_district_from_authorised_farmer():
+    response = client.post(
+        "/weather/forecast",
+        headers={"X-User-Id": "F0001", "X-User-Role": "farmer"},
+        json={"farmer_id": "F0001", "target_date": "2026-12-02"},
+    )
+    assert response.status_code == 200
+    assert response.json()["district"] == "Indore"
+
+
+def test_weather_endpoint_enforces_farmer_privacy():
+    response = client.post(
+        "/weather/forecast",
+        headers={"X-User-Id": "F0001", "X-User-Role": "farmer"},
+        json={"farmer_id": "F0002", "target_date": "2026-12-02"},
     )
     assert response.status_code == 403
+
+
+def test_sunday_question_routes_to_mandi_calendar():
+    response = ask("Is the mandi open on Sunday?", "F0001", "F0001")
+    assert response.status_code == 200
+    assert "closed" in response.json()["answer"].casefold()
+    assert response.json()["data"]["is_open"] is False
+
+
+def test_weather_question_returns_source():
+    response = ask("What is the weather forecast?", "F0001", "F0001")
+    assert response.status_code == 200
+    assert response.json()["status"] == "answered"
+    assert response.json()["sources"] == ["feeds/weather/indore.json"]

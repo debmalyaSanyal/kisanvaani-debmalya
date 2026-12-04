@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+from datetime import timedelta
+
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from backend.app.services.data import table
 from backend.app.services.access import authorise_farmer_record
-from backend.app.agents.market import latest_price
+from backend.app.agents.market import latest_price, mandi_status, EVALUATION_NOW as MARKET_EVALUATION_NOW
 from backend.app.agents.orders import farmer_orders
 from backend.app.agents.safety import chemical_check
 from backend.app.agents.spray import evaluate_spray_request
+from backend.app.agents.weather import forecast_for_district
 
-app = FastAPI(title="KisanVaani API", version="0.2.0", description="Synthetic hackathon MVP")
+app = FastAPI(title="KisanVaani API", version="0.3.0", description="Synthetic hackathon MVP")
 
 
 class AskRequest(BaseModel):
@@ -26,6 +29,20 @@ class SpraySafetyRequest(BaseModel):
     target: str = Field(min_length=2, max_length=120)
 
 
+class FarmerContextRequest(BaseModel):
+    farmer_id: str = Field(min_length=1)
+    target_date: str | None = None
+
+
+def _authorised_farmer_district(farmer_id: str, user_id: str, user_role: str) -> str:
+    authorise_farmer_record(user_id, user_role, farmer_id)
+    farmers = table("farmers")
+    farmer = farmers[farmers["farmer_id"].astype(str) == str(farmer_id)]
+    if farmer.empty:
+        raise HTTPException(status_code=404, detail="Farmer not found")
+    return str(farmer.iloc[0]["district"])
+
+
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "kisanvaani-api"}
@@ -35,11 +52,7 @@ def health():
 def demo_farmers():
     df = table("farmers")
     return [
-        {
-            "farmer_id": r.farmer_id,
-            "district": r.district,
-            "preferred_language": r.preferred_language,
-        }
+        {"farmer_id": r.farmer_id, "district": r.district, "preferred_language": r.preferred_language}
         for r in df.itertuples()
     ]
 
@@ -50,15 +63,9 @@ def spray_safety(
     x_user_id: str = Header(default=""),
     x_user_role: str = Header(default="farmer"),
 ):
-    # Derive district from the authorised farmer record; never trust client district input.
-    authorise_farmer_record(x_user_id, x_user_role, payload.farmer_id)
-    farmers = table("farmers")
-    farmer = farmers[farmers["farmer_id"].astype(str) == payload.farmer_id]
-    if farmer.empty:
-        raise HTTPException(status_code=404, detail="Farmer not found")
-
+    district = _authorised_farmer_district(payload.farmer_id, x_user_id, x_user_role)
     result = evaluate_spray_request(
-        district=str(farmer.iloc[0]["district"]),
+        district=district,
         chemical_name=payload.chemical,
         crop=payload.crop,
         target=payload.target,
@@ -68,6 +75,36 @@ def spray_safety(
         "All chemicals, limits and weather records in this demo are synthetic. "
         "This endpoint is a safety-screening demonstration, not real agricultural advice."
     )
+    return result
+
+
+@app.post("/weather/forecast")
+def weather_forecast(
+    payload: FarmerContextRequest,
+    x_user_id: str = Header(default=""),
+    x_user_role: str = Header(default="farmer"),
+):
+    district = _authorised_farmer_district(payload.farmer_id, x_user_id, x_user_role)
+    try:
+        result = forecast_for_district(district, payload.target_date)
+    except (ValueError, LookupError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    result["farmer_id"] = payload.farmer_id
+    return result
+
+
+@app.post("/market/status")
+def market_open_status(
+    payload: FarmerContextRequest,
+    x_user_id: str = Header(default=""),
+    x_user_role: str = Header(default="farmer"),
+):
+    district = _authorised_farmer_district(payload.farmer_id, x_user_id, x_user_role)
+    try:
+        result = mandi_status(district, payload.target_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="target_date must use YYYY-MM-DD") from exc
+    result["farmer_id"] = payload.farmer_id
     return result
 
 
@@ -87,17 +124,36 @@ def ask(
             "sources": ["structured/chemicals.csv"],
         }
 
-    if any(token in q.casefold() for token in ["price", "rate", "भाव", "कीमत", "भाव किती", "ధర", "விலை"]):
-        farmer_id = payload.farmer_id
+    farmer_id = payload.farmer_id
+    lower_q = q.casefold()
+    if any(token in lower_q for token in ["weather", "forecast", "rain", "temperature", "मौसम", "बारिश", "हवामान", "వాతావరణం", "வானிலை"]):
         if not farmer_id:
             raise HTTPException(status_code=400, detail="farmer_id is required to determine district")
-        authorise_farmer_record(x_user_id, x_user_role, farmer_id)
-        farmer = table("farmers")
-        f = farmer[farmer.farmer_id.astype(str) == str(farmer_id)]
-        if f.empty:
-            raise HTTPException(status_code=404, detail="Farmer not found")
-        district = str(f.iloc[0].district)
-        commodities = [c for c in ["onion", "cotton", "groundnut", "soybean", "chilli", "paddy"] if c in q.casefold()]
+        district = _authorised_farmer_district(farmer_id, x_user_id, x_user_role)
+        try:
+            result = forecast_for_district(district)
+        except (ValueError, LookupError) as exc:
+            return {"status": "escalated", "answer": "I cannot verify a current forecast for your district. I will refer this to the cooperative team.", "reason": str(exc), "sources": []}
+        return {
+            "status": "answered",
+            "answer": f"Forecast for {district} on {result['date']}: rain probability {result['rain_probability_pct']}%, temperature {result['temp_min_c']}–{result['temp_max_c']} °C, wind {result['wind_kmph']} km/h.",
+            "data": result,
+            "sources": [result["source"]],
+        }
+
+    if "sunday" in lower_q or "रविवार" in lower_q or "ஞாயிறு" in lower_q or "ఆదివారం" in lower_q:
+        if not farmer_id:
+            raise HTTPException(status_code=400, detail="farmer_id is required to determine district")
+        district = _authorised_farmer_district(farmer_id, x_user_id, x_user_role)
+        next_sunday = MARKET_EVALUATION_NOW.date() + timedelta(days=(6 - MARKET_EVALUATION_NOW.weekday()) % 7 or 7)
+        result = mandi_status(district, next_sunday.isoformat())
+        return {"status": "answered", "answer": result["message"], "data": result, "sources": [result["source"]]}
+
+    if any(token in lower_q for token in ["price", "rate", "भाव", "कीमत", "भाव किती", "ధర", "விலை"]):
+        if not farmer_id:
+            raise HTTPException(status_code=400, detail="farmer_id is required to determine district")
+        district = _authorised_farmer_district(farmer_id, x_user_id, x_user_role)
+        commodities = [c for c in ["onion", "cotton", "groundnut", "soybean", "chilli", "paddy", "wheat", "gram", "turmeric"] if c in lower_q]
         commodity = commodities[0] if commodities else None
         if not commodity:
             return {"status": "needs_clarification", "answer": "Which crop's market price do you want?", "sources": []}
@@ -108,23 +164,22 @@ def ask(
                 "answer": "I could not find a verified price for this crop and district. I will refer this to the market team.",
                 "sources": ["structured/mandi_prices.csv", "feeds/prices_latest.json"],
             }
-        stale = bool(result.get("stale_test", False))
+        stale = bool(result.get("stale", result.get("stale_test", False)))
         answer = (
             f"Latest available {commodity} modal price: Rs {result.get('modal_price', 'not available')} "
             f"per quintal at {result.get('mandi', 'the listed mandi')} on {result.get('date', 'the feed date')}."
         )
         if stale:
-            answer += " This feed is marked stale; please confirm with the mandi before acting."
+            answer += " This price record is stale; please confirm with the mandi before acting."
         return {
             "status": "answered_with_caveat" if stale else "answered",
             "answer": answer,
             "data": result,
-            "sources": ["feeds/prices_latest.json" if result.get("source") else "structured/mandi_prices.csv"],
+            "sources": [result.get("source", "structured/mandi_prices.csv")],
             "safety": chemical,
         }
 
-    if any(token in q.casefold() for token in ["order", "delivery", "ऑर्डर", "डिलीवरी", "ఆర్డర్", "ஆர்டர்"]):
-        farmer_id = payload.farmer_id
+    if any(token in lower_q for token in ["order", "delivery", "ऑर्डर", "डिलीवरी", "ఆర్డర్", "ஆர்டர்"]):
         if not farmer_id:
             raise HTTPException(status_code=400, detail="farmer_id is required")
         authorise_farmer_record(x_user_id, x_user_role, farmer_id)
