@@ -62,8 +62,8 @@ $("speak").onclick=async()=>{
   });
   if(runId!==window.__kvSpeechRunId)return;
   const segments = /[\u0900-\u097F]/.test(latestAnswer)
-    ? [{ text: latestAnswer, lang: "hi" }]
-    : speechSegments(latestAnswer);
+  ? [{ text: latestAnswer, lang: "hi" }]
+  : [{ text: latestAnswer, lang: "en" }];
   const queue=[];
   for(const segment of segments){
     const voice=findVoice(voices,segment.lang);
@@ -88,7 +88,7 @@ $("speak").onclick=async()=>{
     const utterance=new SpeechSynthesisUtterance(item.segment.text);
     utterance.lang=item.voice.lang;
     utterance.voice=item.voice;
-    utterance.rate = 1.0; // Normal conversational speed for both Hindi and English.
+    utterance.rate = item.voice.lang.toLowerCase().startsWith("hi") ? 1.0 : 1.1;
     utterance.onstart=()=>{$("status").textContent="Speaking answer…";};
     utterance.onend=speakNext;
     utterance.onerror=e=>{
