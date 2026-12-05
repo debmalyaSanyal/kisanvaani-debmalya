@@ -30,11 +30,59 @@ CROP_TERMS = {
     "onion", "paddy", "rice", "soybean", "sugarcane", "tomato",
     "turmeric", "wheat", "chilli", "chili", "grapes", "mango",
 }
+
+CROP_ALIASES = {
+    "सोयाबीन": "soybean",
+    "कपास": "cotton", "धान": "paddy", "चावल": "paddy",
+    "मक्का": "maize", "हल्दी": "turmeric", "प्याज": "onion",
+    "गेहूं": "wheat", "गन्ना": "sugarcane", "मिर्च": "chilli",
+    "अंगूर": "grapes", "आम": "mango", "मूंगफली": "groundnut",
+    "सरसों": "mustard", "केला": "banana", "सुपारी": "arecanut",
+}
+
+
+def _canonical_named_crop(question: str) -> str | None:
+    q = str(question or "").casefold()
+    for alias, canonical in CROP_ALIASES.items():
+        if alias in q:
+            return canonical
+    tokens = {token.casefold() for token in TOKEN_RE.findall(q)}
+    matches = tokens.intersection(CROP_TERMS)
+    return sorted(matches)[0] if matches else None
+
 CROP_HEALTH_TERMS = {
     "disease", "diseases", "pest", "pests", "leaf", "leaves", "symptom",
     "symptoms", "treatment", "treatments", "cure", "infection", "fungus",
-    "fungal", "blight", "wilt", "rot", "spots", "yellowing",
+    "fungal", "blight", "wilt", "rot", "spot", "spots", "yellowing",
+    # Hindi crop-health wording (Devanagari)
+    "रोग", "कीट", "लक्षण", "पत्ती", "पत्तियाँ", "पत्तियों", "पौधा",
+    "पौधे", "पौधों", "धब्बा", "धब्बे", "दाग", "पीला", "पीले",
+    "पीलापन", "मुरझाना", "फफूंद", "सड़न", "सूखना",
+    # Marathi / Telugu / Tamil
+    "डाग", "पाने", "पानांवर", "रोग", "మచ్చ", "మచ్చలు", "ఆకు",
+    "ఆకులు", "తెగులు", "நோய்", "இலை", "இலைகள்", "புள்ளிகள்",
 }
+
+
+
+def _mentioned_crop_name(question: str) -> str | None:
+    # Extract a crop explicitly named in common farmer phrasing.
+    q = str(question or "").casefold()
+    patterns = (
+        r"\b(?:my|the)\s+([a-z][a-z-]{2,})\s+(?:plant|crop|field)\b",
+        r"\bon\s+(?:my\s+)?([a-z][a-z-]{2,})\s+(?:plant|crop|leaves|leaf)\b",
+    )
+    non_crop_words = {
+        "plant", "crop", "field", "leaves", "leaf", "white", "yellow",
+        "brown", "black", "green", "small", "healthy", "sick",
+    }
+    for pattern in patterns:
+        match = re.search(pattern, q)
+        if match:
+            candidate = match.group(1)
+            if candidate not in non_crop_words:
+                return candidate
+    return None
 
 
 def _tokens(text: str) -> list[str]:
@@ -230,12 +278,32 @@ def search_knowledge(
     # For example, a turmeric question must not be answered from an insurance
     # document that happens to share generic words such as "crop" or "loss".
     question_tokens = set(_tokens(question))
-    named_crops = question_tokens.intersection(CROP_TERMS)
-    is_crop_health_question = bool(question_tokens.intersection(CROP_HEALTH_TERMS))
+    mentioned_crop = (
+        _canonical_named_crop(question)
+        or _mentioned_crop_name(question)
+    )
+    named_crops = {mentioned_crop} if mentioned_crop else set()
+    is_crop_health_question = bool(
+        question_tokens.intersection(CROP_HEALTH_TERMS)
+        or any(term in question.casefold() for term in (
+            "plant", "white spot", "white spots", "leaf spot", "yellow spot"
+        ))
+    )
 
     ranked = []
     for i, doc in enumerate(docs):
         meta = doc["metadata"]
+
+        if is_crop_health_question:
+            domains = {
+                part.strip().casefold()
+                for part in str(meta.get("domain", "")).split("|")
+            }
+            if "crop_health" not in domains:
+                continue
+            if mentioned_crop and str(meta.get("crop", "")).casefold() != mentioned_crop:
+                continue
+
         searchable_tokens = set(_tokens(
             doc["text"] + " " + meta.get("title", "") + " "
             + meta.get("domain", "") + " " + meta.get("crop", "")
@@ -267,7 +335,7 @@ def search_knowledge(
     for score, doc in ranked[:max(1, min(top_k, 5))]:
         results.append({
             "score": round(score, 4),
-            "excerpt": doc["text"][:650],
+            "excerpt": doc["text"],
             "citation": doc["metadata"],
         })
     return {

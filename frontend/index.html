@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KisanVaani — Voice Assistant</title>
+<style>
+:root{font-family:system-ui,"Noto Sans Devanagari","Segoe UI",Arial;color:#18251d;background:#f3f7f1}*{box-sizing:border-box}body{margin:0}.shell{max-width:900px;margin:auto;padding:26px 16px 45px}header{display:flex;gap:13px;align-items:center;margin:10px 0 24px}.logo{background:#1d6b45;color:white;border-radius:14px;padding:12px;font-size:24px}h1{font-size:25px;margin:0}header p,.small{color:#647468;font-size:13px}.card{background:white;border:1px solid #dce7dd;border-radius:17px;padding:21px;margin:14px 0;box-shadow:0 8px 28px #183b2010}.grid{display:grid;grid-template-columns:1fr 1fr;gap:13px}label{display:block;font-size:13px;font-weight:650;margin-bottom:7px}select,textarea{width:100%;padding:12px;border:1px solid #cbd8cd;border-radius:10px;font:inherit}textarea{min-height:95px;resize:vertical}.actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:13px}button{padding:12px 15px;border:0;border-radius:10px;background:#1d6b45;color:white;font-weight:650;cursor:pointer}button.secondary{background:#e8f1e9;color:#20583a}button:disabled{opacity:.5}.answer{white-space:pre-wrap;line-height:1.75;background:#f7faf6;border-radius:11px;padding:15px;min-height:60px;overflow-wrap:anywhere}.tag{font-size:11px;font-weight:700;color:#28613e;background:#eaf4eb;padding:5px 9px;border-radius:30px}.warning{background:#fff8e9;border:1px solid #f0dfb9;border-radius:11px;padding:12px;color:#6d5625;font-size:12px;line-height:1.5}#status{font-size:13px;color:#587061;min-height:20px;margin-top:12px}@media(max-width:600px){.grid{grid-template-columns:1fr}.card{padding:16px}}
+</style></head><body><div class="shell">
+<header><div class="logo">🌾</div><div><h1>KisanVaani</h1><p>Your cooperative assistant · Voice + text demo</p></div></header>
+<section class="card"><span class="tag">MILESTONE 7 · VOICE DEMO</span><h2 style="font-size:19px;margin:14px 0 5px">Talk to KisanVaani</h2><p class="small">Choose a demo farmer and language. Ask by voice or type your question.</p>
+<div class="grid" style="margin-top:17px"><div><label for="farmer">Demo farmer</label><select id="farmer"><option>F0001</option></select></div><div><label for="language">Recognition language</label><select id="language"><option value="hi-IN">Hindi (हिन्दी)</option><option value="en-IN">English (India)</option></select></div></div>
+<div style="margin-top:15px"><label for="question">Your question</label><textarea id="question" placeholder="उदाहरण: मेरे जिले का मौसम कैसा रहेगा?"></textarea></div>
+<div class="actions"><button id="mic">🎙 Start speaking</button><button id="ask">Ask KisanVaani</button><button class="secondary" id="speak" disabled>🔊 Speak answer</button><button class="secondary" id="stop">Stop audio</button></div><div id="status" role="status">Ready. Allow microphone access when asked.</div></section>
+<section class="card"><label>Assistant response</label><div id="answer" class="answer">Your answer will appear here.</div><p id="sources" class="small"></p></section>
+<div class="warning"><b>Demo limitations:</b> Uses the browser Web Speech API. Chrome speech recognition may send audio to its online speech service; this is not offline ASR. Some answers may remain in English if the backend has no Hindi translation. Playback switches between Hindi and English voices when available. All cooperative records are synthetic demo data, not real farming or financial advice.</div>
+<p class="small" style="text-align:center">KisanVaani · KrishiSathi Cooperative prototype</p></div>
+<script>
+const $=id=>document.getElementById(id);
+let recognition=null,latestAnswer="",speechRunId=0;
+function esc(v){return String(v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+async function loadFarmers(){try{const r=await fetch("/demo/farmers");if(r.ok){const rows=await r.json();if(rows.length)$("farmer").innerHTML=rows.map(x=>`<option value="${esc(x.farmer_id)}">${esc(x.farmer_id)} · ${esc(x.district)}</option>`).join("");}}catch(e){}}
+$("mic").onclick=()=>{const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(!SR){$("status").textContent="Speech recognition unavailable. Please type your question.";return;}recognition=new SR();recognition.lang=$("language").value;recognition.continuous=false;recognition.interimResults=true;recognition.onstart=()=>$("status").textContent="Listening…";recognition.onerror=e=>$("status").textContent="Microphone error: "+e.error+". You can type instead.";recognition.onend=()=>$("status").textContent="Listening finished. Press Ask KisanVaani.";recognition.onresult=e=>{let t="";for(let i=e.resultIndex;i<e.results.length;i++)t+=e.results[i][0].transcript;$("question").value=t;};try{recognition.start();}catch(e){$("status").textContent="Microphone is already active. Try again shortly.";}}
+$("ask").onclick=async()=>{const question=$("question").value.trim();if(question.length<2){$("status").textContent="Please speak or type a question.";return;}$("ask").disabled=true;$("status").textContent="Thinking…";try{const id=$("farmer").value;const r=await fetch("/ask",{method:"POST",headers:{"Content-Type":"application/json","X-User-Id":id,"X-User-Role":"farmer"},body:JSON.stringify({question,farmer_id:id,language:$("language").value==="hi-IN"?"hi":"en"})});const d=await r.json();if(!r.ok)throw Error(d.detail||"Request failed");latestAnswer=d.answer||"No answer returned.";$("answer").textContent=latestAnswer;$("sources").textContent=d.sources?.length?"Sources: "+d.sources.map(s=>typeof s==="string"?s:(s.title||s.doc_id||s.path)).join(" · "):"No supporting source returned.";$("speak").disabled=!latestAnswer;$("status").textContent="Response received · "+(d.status||"complete");}catch(e){$("status").textContent=e.message;$("answer").textContent="Sorry, something went wrong.";}finally{$("ask").disabled=false;}}
+function splitBySpeechLanguage(text){
+  const chars=Array.from(String(text||"")),runs=[];let current="",lang=null;
+  const script=c=>/[\u0900-\u097F]/u.test(c)?"hi-IN":/[A-Za-z0-9]/u.test(c)?"en-IN":null;
+  for(const c of chars){const next=script(c)||lang||"hi-IN";if(current&&script(c)&&next!==lang){runs.push({text:current,lang});current="";}if(!current)lang=next;current+=c;}
+  if(current.trim())runs.push({text:current,lang:lang||"hi-IN"});
+  return runs.filter(x=>x.text.trim());
+}
+function voicesReady(){return new Promise(resolve=>{const now=speechSynthesis.getVoices();if(now.length)return resolve(now);let done=false;const finish=()=>{if(done)return;done=true;resolve(speechSynthesis.getVoices());};speechSynthesis.addEventListener?.("voiceschanged",finish,{once:true});setTimeout(finish,1300);});}
+function chooseVoice(voices,code){const exact=voices.find(v=>v.lang.toLowerCase()===code.toLowerCase());if(exact)return exact;const prefix=code.slice(0,2).toLowerCase();return voices.find(v=>v.lang.toLowerCase().startsWith(prefix+"-"))||voices.find(v=>v.lang.toLowerCase().startsWith(prefix));}
+$("speak").onclick=async()=>{
+  if(!latestAnswer||!window.speechSynthesis){
+    $("status").textContent="Speech output is unavailable.";
+    return;
+  }
+  const runId=(window.__kvSpeechRunId||0)+1;
+  window.__kvSpeechRunId=runId;
+  speechSynthesis.cancel();
+
+  const voices=await new Promise(resolve=>{
+    const current=speechSynthesis.getVoices();
+    if(current.length)return resolve(current);
+    let done=false;
+    const finish=()=>{if(done)return;done=true;resolve(speechSynthesis.getVoices());};
+    speechSynthesis.addEventListener?.("voiceschanged",finish,{once:true});
+    setTimeout(finish,1500);
+  });
+  if(runId!==window.__kvSpeechRunId)return;
+
+  // One Hindi voice reads the complete answer, including English technical terms.
+  const hasHindi=/[\\u0900-\\u097F]/u.test(latestAnswer);
+  const useHindi=hasHindi||$("language").value==="hi-IN";
+  const voice=useHindi
+    ? (voices.find(v=>v.lang.toLowerCase()==="hi-in")||voices.find(v=>v.lang.toLowerCase().startsWith("hi")))
+    : (voices.find(v=>v.lang.toLowerCase()==="en-in")||voices.find(v=>v.lang.toLowerCase().startsWith("en")));
+  if(useHindi&&!voice){
+    $("status").textContent="No Hindi voice is installed or enabled. Enable a Hindi text-to-speech voice in Windows, then reload.";
+    return;
+  }
+  if(!voice){
+    $("status").textContent="No suitable speech voice is available on this device.";
+    return;
+  }
+  const utterance=new SpeechSynthesisUtterance(latestAnswer);
+  utterance.lang=voice.lang;
+  utterance.voice=voice;
+  utterance.rate=0.88;
+  utterance.onstart=()=>$("status").textContent="Speaking the complete answer…";
+  utterance.onend=()=>{if(runId===window.__kvSpeechRunId)$("status").textContent="Finished speaking.";};
+  utterance.onerror=e=>{if(runId===window.__kvSpeechRunId)$("status").textContent="Speech playback stopped: "+e.error;};
+  speechSynthesis.speak(utterance);
+};
+
+$("stop").onclick=()=>{speechRunId++;if(window.speechSynthesis)speechSynthesis.cancel();if(recognition){try{recognition.stop();}catch(e){}}$("status").textContent="Audio stopped.";};
+loadFarmers();
+</script></body></html>

@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import timedelta
 
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
 from pydantic import BaseModel, Field
 
 from backend.app.services.data import table
@@ -17,7 +19,7 @@ from backend.app.agents.language import detect_language
 from backend.app.agents.finance import farmer_finance_summary
 from backend.app.agents.schemes import scheme_information
 from backend.app.agents.supply_chain import depot_inventory, farmer_storage_bookings
-from backend.app.agents.orchestrator import classify_intent
+from backend.app.agents.orchestrator import classify_intent, detect_domains, is_general_ai_question
 
 app = FastAPI(title="KisanVaani API", version="0.4.0", description="Synthetic hackathon MVP")
 
@@ -196,6 +198,44 @@ def ask(
 
     farmer_id = payload.farmer_id
     lower_q = q.casefold()
+
+    # KisanVaani: symptom intent must take priority over commodity names.
+    crop_health_hints = (
+        "disease", "diseases", "pest", "pests", "symptom", "symptoms",
+        "leaf", "leaves", "yellowing", "spots", "wilting", "curling", "rot", "blight",
+        "पत्त", "पौध", "धब्ब", "पीले", "पीली", "मुरझ", "रोग", "कीट",
+        "पाने", "डाग", "पिवळ", "వ్యాధి", "ఆకు", "ఆకులు", "మచ్చ", "పసుపు",
+        "நோய்", "இலை", "இலைகள்", "புள்ளி", "மஞ்சள்",
+    )
+    has_crop_symptom = any(term in lower_q for term in crop_health_hints)
+
+    # General educational questions must not be hijacked by a domain keyword.
+    if is_general_ai_question(q):
+        domains = detect_domains(q)
+        explanations = {
+            "crop_health": "Crop health: analyse plant or leaf photos and symptom reports to flag possible problems for expert review.",
+            "weather": "Weather: summarise local forecasts and warn about rain, heat or wind that may affect farm operations.",
+            "market": "Market prices: compare dated mandi prices and show their source and freshness before a farmer decides where to sell.",
+            "inputs": "Inputs: check product information and screen risky chemical questions; never invent a dose or approve an unsafe spray.",
+            "finance": "Finance: explain a farmer's own recorded loan and ledger information, with privacy controls.",
+            "schemes": "Schemes: find cooperative scheme documents and show application records without guessing eligibility.",
+            "supply_chain": "Supply chain: check district depot stock, storage and delivery records, while warning that snapshots need confirmation.",
+        }
+        selected = [explanations[d] for d in domains if d in explanations]
+        if not selected:
+            selected = [
+                "It can answer common questions using verified cooperative records and documents.",
+                "It can ask follow-up questions when details are missing and refer uncertain or high-risk cases to a human expert.",
+            ]
+        answer = "AI can help farmers make better-informed decisions by organising useful information, not by replacing local experts. " + " ".join(selected)
+        answer += " It should show where information came from, how recent it is, protect each farmer's records, and escalate uncertain or safety-critical questions."
+        return {
+            "status": "answered_with_explanation",
+            "answer": answer,
+            "domains_detected": domains,
+            "sources": ["KisanVaani agent capability design"],
+            "synthetic_data_notice": "This explains the demo system's intended capabilities; it does not claim every capability is fully implemented.",
+        }
     if any(token in lower_q for token in ["weather", "forecast", "rain", "temperature", "मौसम", "बारिश", "हवामान", "వాతావరణం", "வானிலை"]):
         if not farmer_id:
             raise HTTPException(status_code=400, detail="farmer_id is required to determine district")
@@ -219,12 +259,27 @@ def ask(
         result = mandi_status(district, next_sunday.isoformat())
         return {"status": "answered", "answer": result["message"], "data": result, "sources": [result["source"]]}
 
-    if any(token in lower_q for token in ["price", "rate", "भाव", "कीमत", "भाव किती", "ధర", "விலை"]):
+    if not has_crop_symptom and any(token in lower_q for token in ["price", "rate", "भाव", "कीमत", "भाव किती", "ధర", "விலை"]):
         if not farmer_id:
             raise HTTPException(status_code=400, detail="farmer_id is required to determine district")
         district = _authorised_farmer_district(farmer_id, x_user_id, x_user_role)
-        commodities = [c for c in ["onion", "cotton", "groundnut", "soybean", "chilli", "paddy", "wheat", "gram", "turmeric"] if c in lower_q]
-        commodity = commodities[0] if commodities else None
+        commodity_aliases = {
+            "onion": ("onion", "प्याज", "कांदा"),
+            "cotton": ("cotton", "कपास"),
+            "groundnut": ("groundnut", "मूंगफली", "शेंगदाणा"),
+            "soybean": ("soybean", "सोयाबीन"),
+            "chilli": ("chilli", "chili", "मिर्च"),
+            "paddy": ("paddy", "rice", "धान", "चावल", "नெல்"),
+            "wheat": ("wheat", "गेहूं", "गहूँ"),
+            "gram": ("gram", "चना"),
+            "turmeric": ("turmeric", "हल्दी"),
+            "tomato": ("tomato", "टमाटर"),
+        }
+        commodity = next(
+            (name for name, aliases in commodity_aliases.items()
+             if any(alias in lower_q for alias in aliases)),
+            None,
+        )
         if not commodity:
             return {"status": "needs_clarification", "answer": "Which crop's market price do you want?", "sources": []}
         result = latest_price(commodity, district)
@@ -261,7 +316,7 @@ def ask(
             "sources": ["structured/orders.csv"],
         }
 
-    intent = classify_intent(q)
+    intent = "crop_health" if has_crop_symptom else classify_intent(q)
     if intent in {"finance", "schemes", "supply_chain", "crop_health"}:
         if not farmer_id:
             raise HTTPException(status_code=400, detail="farmer_id is required for this request")
@@ -301,3 +356,6 @@ def ask(
         "sources": [],
         "safety": chemical,
     }
+
+# Browser voice demo served from the same API origin.
+app.mount('/', StaticFiles(directory=str(Path(__file__).resolve().parents[2] / 'frontend'), html=True), name='voice-demo')

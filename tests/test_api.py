@@ -287,3 +287,92 @@ def test_orchestrator_routes_unknown_crop_disease_to_safe_escalation():
     assert response.status_code == 200
     assert response.json()["status"] == "escalated"
     assert response.json()["sources"] == []
+
+
+# Milestone 7: browser-based voice demo.
+def test_voice_demo_homepage_is_served():
+    response = client.get('/')
+    assert response.status_code == 200
+    assert 'KisanVaani' in response.text
+    assert 'SpeechRecognition' in response.text
+
+
+# Routing regression tests: general questions must not be hijacked by keywords.
+def test_general_ai_question_mentioning_weather_and_market_is_not_weather_forecast():
+    response = ask(
+        "How can artificial intelligence help farmers make better decisions about crop health, weather condition and market prices?",
+        "F0001", "F0001",
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "answered_with_explanation"
+    assert "Forecast for" not in body["answer"]
+    assert set(body["domains_detected"]) >= {"crop_health", "weather", "market"}
+    assert "crop health" in body["answer"].casefold()
+    assert "market prices" in body["answer"].casefold()
+
+
+def test_general_ai_explanation_does_not_require_domain_specific_forecast():
+    response = ask("How can AI help farmers improve their decisions?", "F0001", "F0001")
+    assert response.status_code == 200
+    assert response.json()["status"] == "answered_with_explanation"
+
+
+def test_weather_only_question_still_uses_weather_agent():
+    response = ask("What is the weather forecast?", "F0001", "F0001")
+    assert response.status_code == 200
+    assert response.json()["status"] == "answered"
+    assert response.json()["sources"] == ["feeds/weather/indore.json"]
+
+
+# Safety regression: never answer a crop-health question from an unrelated guide.
+def test_chrysanthemum_white_spots_escalates_without_matching_crop_guide():
+    response = client.post(
+        "/ask",
+        json={
+            "question": "I am seeing white spots on my chrysanthemum plant what can be the reason and how can I fix it",
+            "farmer_id": "F0001",
+            "language": "en",
+        },
+        headers={"X-User-Id": "F0001", "X-User-Role": "farmer"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "escalated"
+    assert body.get("sources", []) == []
+    assert "expert" in body["answer"].casefold() or "guide" in body["answer"].casefold()
+
+
+def test_crop_health_retrieval_never_returns_finance_or_scheme_documents():
+    from backend.app.agents.retrieval import search_knowledge
+
+    result = search_knowledge(
+        "white spots on my chrysanthemum plant",
+        language="en",
+        state="Madhya Pradesh",
+    )
+    assert all(
+        "crop_health" in {
+            part.strip().casefold()
+            for part in item["citation"].get("domain", "").split("|")
+        }
+        for item in result["results"]
+    )
+    assert all(
+        item["citation"].get("crop", "").casefold() == "chrysanthemum"
+        for item in result["results"]
+    )
+
+
+def test_hindi_tomato_leaf_symptoms_route_to_crop_health():
+    from backend.app.agents.orchestrator import classify_intent
+
+    question = "मेरे टमाटर के पौधों की पत्तियाँ पीली हो रही हैं। इसका क्या कारण है?"
+    assert classify_intent(question) == "crop_health"
+
+
+def test_hindi_tomato_market_price_routes_to_market():
+    from backend.app.agents.orchestrator import classify_intent
+
+    question = "टमाटर का मंडी भाव कितना है?"
+    assert classify_intent(question) == "market"
