@@ -28,49 +28,76 @@ function splitBySpeechLanguage(text){
 }
 function voicesReady(){return new Promise(resolve=>{const now=speechSynthesis.getVoices();if(now.length)return resolve(now);let done=false;const finish=()=>{if(done)return;done=true;resolve(speechSynthesis.getVoices());};speechSynthesis.addEventListener?.("voiceschanged",finish,{once:true});setTimeout(finish,1300);});}
 function chooseVoice(voices,code){const exact=voices.find(v=>v.lang.toLowerCase()===code.toLowerCase());if(exact)return exact;const prefix=code.slice(0,2).toLowerCase();return voices.find(v=>v.lang.toLowerCase().startsWith(prefix+"-"))||voices.find(v=>v.lang.toLowerCase().startsWith(prefix));}
+function speechSegments(text){
+  const parts = String(text || "").match(/[\u0900-\u097F]+|[A-Za-z0-9][A-Za-z0-9.,:%₹/-]*|[^\u0900-\u097F A-Za-z0-9]+|\s+/gu) || [];
+  return parts.filter(x => x.trim()).map(text => ({
+    text,
+    lang: /[\u0900-\u097F]/u.test(text) ? "hi" : (/[A-Za-z0-9]/u.test(text) ? "en" : "hi")
+  }));
+}
+function findVoice(voices, lang){
+  const preferred = lang === "hi" ? ["hi-IN","hi"] : ["en-IN","en-GB","en-US","en"];
+  for(const code of preferred){
+    const voice = voices.find(v => v.lang.toLowerCase() === code.toLowerCase());
+    if(voice) return voice;
+  }
+  const prefix = lang === "hi" ? "hi" : "en";
+  return voices.find(v => v.lang.toLowerCase().startsWith(prefix));
+}
 $("speak").onclick=async()=>{
-  if(!latestAnswer||!window.speechSynthesis){
+  if(!latestAnswer || !window.speechSynthesis){
     $("status").textContent="Speech output is unavailable.";
     return;
   }
   const runId=(window.__kvSpeechRunId||0)+1;
   window.__kvSpeechRunId=runId;
   speechSynthesis.cancel();
-
   const voices=await new Promise(resolve=>{
     const current=speechSynthesis.getVoices();
-    if(current.length)return resolve(current);
+    if(current.length) return resolve(current);
     let done=false;
     const finish=()=>{if(done)return;done=true;resolve(speechSynthesis.getVoices());};
     speechSynthesis.addEventListener?.("voiceschanged",finish,{once:true});
     setTimeout(finish,1500);
   });
   if(runId!==window.__kvSpeechRunId)return;
-
-  // One Hindi voice reads the complete answer, including English technical terms.
-  const hasHindi=/[\\u0900-\\u097F]/u.test(latestAnswer);
-  const useHindi=hasHindi||$("language").value==="hi-IN";
-  const voice=useHindi
-    ? (voices.find(v=>v.lang.toLowerCase()==="hi-in")||voices.find(v=>v.lang.toLowerCase().startsWith("hi")))
-    : (voices.find(v=>v.lang.toLowerCase()==="en-in")||voices.find(v=>v.lang.toLowerCase().startsWith("en")));
-  if(useHindi&&!voice){
-    $("status").textContent="No Hindi voice is installed or enabled. Enable a Hindi text-to-speech voice in Windows, then reload.";
-    return;
+  const segments = /[\u0900-\u097F]/.test(latestAnswer)
+    ? [{ text: latestAnswer, lang: "hi" }]
+    : speechSegments(latestAnswer);
+  const queue=[];
+  for(const segment of segments){
+    const voice=findVoice(voices,segment.lang);
+    if(!voice && segment.lang==="hi"){
+      $("status").textContent="Hindi voice is missing. Install/enable a Hindi voice in Windows Settings, then reload this page.";
+      return;
+    }
+    if(!voice){
+      $("status").textContent="English voice is unavailable on this device.";
+      return;
+    }
+    queue.push({segment,voice});
   }
-  if(!voice){
-    $("status").textContent="No suitable speech voice is available on this device.";
-    return;
-  }
-  const utterance=new SpeechSynthesisUtterance(latestAnswer);
-  utterance.lang=voice.lang;
-  utterance.voice=voice;
-  utterance.rate=0.88;
-  utterance.onstart=()=>$("status").textContent="Speaking the complete answer…";
-  utterance.onend=()=>{if(runId===window.__kvSpeechRunId)$("status").textContent="Finished speaking.";};
-  utterance.onerror=e=>{if(runId===window.__kvSpeechRunId)$("status").textContent="Speech playback stopped: "+e.error;};
-  speechSynthesis.speak(utterance);
+  let index=0;
+  const speakNext=()=>{
+    if(runId!==window.__kvSpeechRunId)return;
+    if(index>=queue.length){
+      $("status").textContent="Finished speaking.";
+      return;
+    }
+    const item=queue[index++];
+    const utterance=new SpeechSynthesisUtterance(item.segment.text);
+    utterance.lang=item.voice.lang;
+    utterance.voice=item.voice;
+    utterance.rate = 1.0; // Normal conversational speed for both Hindi and English.
+    utterance.onstart=()=>{$("status").textContent="Speaking answer…";};
+    utterance.onend=speakNext;
+    utterance.onerror=e=>{
+      if(runId===window.__kvSpeechRunId)$("status").textContent="Speech playback stopped: "+e.error;
+    };
+    speechSynthesis.speak(utterance);
+  };
+  speakNext();
 };
-
 $("stop").onclick=()=>{speechRunId++;if(window.speechSynthesis)speechSynthesis.cancel();if(recognition){try{recognition.stop();}catch(e){}}$("status").textContent="Audio stopped.";};
 loadFarmers();
 </script></body></html>
